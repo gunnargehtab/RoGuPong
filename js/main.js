@@ -71,6 +71,9 @@ const MATCH_SILENCE = 8000;
 const LOBBY_SILENCE = 30000;
 // How long a paused match waits for a phone to come back before calling it off.
 const AWAY_LIMIT = 30000;
+// Back from the background, a phone that drew at full speed before it left
+// isn't judged on its frame rate until it does again, or for this long.
+const FPS_SETTLE_MS = 10000;
 // How far back predictPaddle remembers where our own paddle has been. Sized to
 // cover the whole staleness of the echoed paddle position with room to spare:
 // input send interval + RTT + host frame (and its up-to-6-step backlog) +
@@ -223,9 +226,12 @@ function waited(ms) {
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
-/** A phone's last trip off the screen, as the Link Lost screen tells it. */
-function awayText(hiddenAt, last, now, theirs) {
-  if (hiddenAt != null) return `In the background for ${secs(now - hiddenAt)}`;
+/**
+ * A phone's last trip off the screen, as the Link Lost screen tells it.
+ * `away` is how long it has been gone so far, or null while it is on screen.
+ */
+function awayText(away, last, now, theirs) {
+  if (away != null) return `In the background for ${secs(away)}`;
   if (last && now - last.back < 60000) {
     return `In the background for ${secs(last.for)}, back ${secs(now - last.back)} before`;
   }
@@ -338,8 +344,12 @@ class App {
     this.fpsSkip = 0;
     this.slowFrames = 0;
     this.capNoted = false;
+    this.fpsProven = false;       // a window at full quality and speed has come in this session
+    this.fpsSettle = 0;           // back from the background: no verdict before this, or a good window
+    this.settleNoted = false;
     // When each phone last left the screen, for the Link Lost screen.
     this.hiddenAt = document.hidden ? performance.now() : null;
+    this.hiddenWall = Date.now();  // ... by the wall clock too, which keeps going while the phone sleeps
     this.lastAway = null;         // { for, back } — our last spell in the background
     this.theirHiddenAt = null;
     this.theirLastAway = null;
@@ -457,6 +467,7 @@ class App {
     if (this.peer?.connected) this.peer.send({ t: 'away', v: hidden });
     if (hidden) {
       this.hiddenAt = now;
+      this.hiddenWall = Date.now();
       // Mid-match, the touch just before says whether a swipe along the
       // bottom edge took the phone out of the game.
       log(this.mode === 'match' ? `page hidden mid-match · ${this.input.touchNote(now)}` : 'page hidden');
@@ -465,9 +476,11 @@ class App {
       return;
     }
     const since = this.hiddenAt;
+    const away = since != null ? this.awaySoFar(now) : 0;
     if (since != null) {
-      this.lastAway = { for: now - since, back: now };
-      log(`page visible after ${secs(now - since)}`);
+      this.lastAway = { for: away, back: now };
+      const slept = away - (now - since);
+      log(`page visible after ${secs(away)}${slept > 1000 ? ` (asleep for ${secs(slept)} of it)` : ''}`);
       // Time away doesn't count against connecting: the page couldn't take
       // its part meanwhile (iOS stops it outright), so the clock waited too.
       const hs = this.hs;
@@ -480,6 +493,11 @@ class App {
     this.fpsSum = 0;
     this.fpsNear30 = 0;
     this.fpsSkip = 2;
+    this.slowFrames = 0;
+    // Nor, on a phone that drew well before it left, do the seconds after
+    // (sampleFrameRate).
+    this.fpsSettle = this.fpsProven ? now + FPS_SETTLE_MS : 0;
+    this.settleNoted = false;
     this.lastFrame = now;
     audio.resume();
     audio.playMusic(this.mode === 'match' ? 'match' : 'menu');
@@ -496,12 +514,24 @@ class App {
       setTimeout(() => this.popEmote(i, theirs), 300);
     }
     // Away past the limit: the other phone has called the match off, or is
-    // about to — whether or not word of it has arrived yet.
-    if (since != null && this.canPause() && now - Math.max(since, this.matchAt) > AWAY_LIMIT) {
+    // about to — whether or not word of it has arrived yet. Counted from the
+    // match's start if it began while this page was away.
+    if (since != null && this.canPause() && (since >= this.matchAt ? away : now - this.matchAt) > AWAY_LIMIT) {
       this.callOff(this.view);
       return;
     }
     this.updateHold();
+  }
+
+  /**
+   * How long this page has been off the screen. performance.now() stops
+   * while the phone sleeps, on Android and iOS alike: a phone locked for
+   * minutes can count them as seconds, and come back sure it was hardly gone.
+   * The wall clock keeps going, so the longer of the two is the time away. A
+   * wall clock set back meanwhile counts for nothing.
+   */
+  awaySoFar(now = performance.now()) {
+    return Math.max(now - this.hiddenAt, Date.now() - this.hiddenWall);
   }
 
   get view() { return this.peer && !this.peer.isHost ? 1 : 0; }
@@ -570,7 +600,7 @@ class App {
     const dt = Math.max(0, Math.min(0.25, (now - this.lastFrame) / 1000));
     this.lastFrame = now;
     this.menuTime += dt;
-    this.sampleFrameRate(dt);
+    this.sampleFrameRate(dt, now);
 
     if (this.mode === 'match' && this.match) this.stepMatch(dt);
     else this.stepMenu(dt);
@@ -594,8 +624,16 @@ class App {
    * path can't beat a cap; it only makes the game look worse. Nor is the
    * switch saved: Low Power Mode ends and phones cool down, so the next
    * session takes its own look.
+   *
+   * A phone just back from the background isn't judged either. It can crawl
+   * for seconds while it catches up with everything that waited — an Android
+   * phone back from a long freeze was seen at 5 fps five seconds after it
+   * came back, and switched for the session — and the cheap path can't help
+   * with that. So a phone that drew at full speed before it left gets until
+   * its first window at full speed again, or FPS_SETTLE_MS, before the
+   * watcher judges it.
    */
-  sampleFrameRate(dt) {
+  sampleFrameRate(dt, now) {
     if (dt <= 0) return;
     if (this.fpsSkip > 0) { this.fpsSkip--; return; }
     this.fpsCount++;
@@ -613,6 +651,18 @@ class App {
       log(`steady ${this.fps} fps: looks like a frame-rate cap (Low Power Mode?)`);
     }
     if (this.quality === 'low' || this.qualityPinned) return;
+    const good = mean <= 1 / 45;
+    if (this.fpsSettle) {
+      if (!good && now < this.fpsSettle) {
+        if (!capped && !this.settleNoted) {
+          this.settleNoted = true;
+          log(`graphics: ${this.fps} fps just after coming back, waiting it out`);
+        }
+        return;
+      }
+      this.fpsSettle = 0;
+    }
+    if (good) this.fpsProven = true;
     if (mean > 1 / 27) { this.setQuality('low', true); return; }
     if (mean > 1 / 45 && !capped) {
       // Two bad windows in a row, so a one-off hitch does not demote a phone
@@ -1523,8 +1573,8 @@ class App {
     if (opened) {
       facts.push(
         ['Last heard', `${secs(quiet)} before`],
-        ['This phone', awayText(this.hiddenAt, this.lastAway, now, false)],
-        ['Their phone', awayText(this.theirHiddenAt, this.theirLastAway, now, true)],
+        ['This phone', awayText(this.hiddenAt != null ? this.awaySoFar(now) : null, this.lastAway, now, false)],
+        ['Their phone', awayText(this.theirHiddenAt != null ? now - this.theirHiddenAt : null, this.theirLastAway, now, true)],
       );
     } else if (p) {
       facts.push(['Trying for', secs(now - p.createdAt)]);
