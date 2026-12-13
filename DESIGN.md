@@ -1283,7 +1283,10 @@ The wake lock matters as much as all this: a phone that dims and locks pauses
 the page. So the lock is held from the moment a handshake starts until the
 phones part. Browsers drop it whenever the page hides (iOS on every
 notification or app switch), so it is asked for again each time the page
-comes back.
+comes back. A refused lock is asked for again on the next tap. iOS refused one
+to an iPhone that had just joined from the Camera app's invite link, before
+anything on the page was touched. Nothing asked again until the match began,
+so the lobby could auto-lock and the other phone give up on it 30 s later.
 
 **Stepping away mid-match.** A notification, an app switch or an accidental
 swipe home used to cost the point in play and, 8 s later, the whole session.
