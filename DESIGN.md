@@ -1294,7 +1294,13 @@ to wait, and the emotes and quick-chat lines, whose latest one waits for the
 away phone to come back before it pops. A match waits 30 s for a phone that
 left, then calls it off, and both phones keep that clock. The waiting phone
 ends it on time and says so in its `bye`. The phone that was away, coming
-back too late, ends it too, even if that word hasn't reached it yet. A match
+back too late, ends it too, even if that word hasn't reached it yet. It
+counts its time away by the wall clock as well as `performance.now()`, and
+takes the longer: `performance.now()` stops while a phone sleeps, on Android
+and iOS alike. One Android phone locked for seven and a half minutes logged
+11.6 s. Counting that way, a phone locked for a minute mid-match came back
+sure it had hardly been gone, played on against a paddle that no longer
+moved, and dropped into Reconnecting while its friend read CALLED OFF. A match
 called off this way lands on the Link Lost screen under its own title, naming
 who was away. While the friend is away the heartbeat's patience stretches to
 35 s, so the pause's own verdict, which says what actually happened, always
@@ -1321,7 +1327,7 @@ on Android 17, Chrome's permission for the site — that it does), the
 friend's
 phone in a line (it rides in `hello`), and a log of the last 200 moments that
 matter: the page
-hiding and coming back, link and ICE states, drops, audio and wake-lock
+hiding and coming back (and how much of the time away the phone slept), link and ICE states, drops, audio and wake-lock
 interruptions, storage refused or full, a share or clipboard read that failed,
 errors. The link's line names the addresses each phone offered by network,
 for example "wifi v4+v6×2, cell v4+v6×2, internet v4 via wifi, 6 of 7 in the
@@ -1375,7 +1381,12 @@ on the Graphics toggle is remembered, and the watcher leaves a hand-picked
 setting alone. Earlier builds saved the automatic switch as well, which
 stranded iPhones on `low` for good, so a saved `low` that wasn't picked by
 hand is let go once. The first frames after the page comes back from the
-background span the whole absence and are skipped. The canvas is also created
+background span the whole absence and are skipped. And a phone that drew at
+full speed before it left isn't judged again until it does so once more, or
+for 10 s: coming back, a phone can crawl for seconds while it catches up with
+everything that waited. One Android phone, back from a 23-minute freeze, was
+judged at 5 fps five seconds in and switched for the session. The cheap path
+can't help with that. A phone still crawling 10 s on is judged as before. The canvas is also created
 `desynchronized`, letting Chrome present frames without waiting on the
 compositor — a real slice of touch-to-paddle latency on Android.
 
