@@ -74,6 +74,9 @@ const AWAY_LIMIT = 30000;
 // Back from the background, a phone that drew at full speed before it left
 // isn't judged on its frame rate until it does again, or for this long.
 const FPS_SETTLE_MS = 10000;
+// A wake lock the browser turned down is asked for again on a tap, at most
+// this often.
+const WAKE_RETRY_MS = 1000;
 // How far back predictPaddle remembers where our own paddle has been. Sized to
 // cover the whole staleness of the echoed paddle position with room to spare:
 // input send interval + RTT + host frame (and its up-to-6-step backlog) +
@@ -332,6 +335,7 @@ class App {
     this.wakeLockPending = false;
     this.wantAwake = false;
     this.wakeLockNote = 'wakeLock' in navigator ? 'off' : 'not supported';
+    this.wakeAskedAt = -Infinity;
     this.simAccum = 0;
     // This session's graphics. The profile holds only what was picked by hand;
     // the frame-rate watcher's switch lasts until the page closes.
@@ -375,6 +379,12 @@ class App {
     // which never reaches the menus' click handler.
     for (const type of ['pointerup', 'touchend', 'keydown']) {
       window.addEventListener(type, () => audio.unlock(), { capture: true, passive: true });
+    }
+    // A tap is also a second chance for a wake lock that was turned down. On
+    // its touchend, not its pointerup: iOS counts a touch as a gesture when it
+    // ends, and pointerup comes first.
+    for (const type of ['touchend', 'click', 'keydown']) {
+      window.addEventListener(type, () => this.wakeOnTap(), { capture: true, passive: true });
     }
 
     // Tapping an invite while the game is already open only changes the
@@ -1047,6 +1057,23 @@ class App {
   }
 
   /**
+   * Ask again, on a tap, for a wake lock the page wants but doesn't hold.
+   * iOS turned one down for an iPhone that had just joined from the Camera
+   * app's invite link, before anything on the page was touched, and nothing
+   * asked again until the match began: the lobby could auto-lock meanwhile,
+   * and the friend's phone give up on it 30 s later. A tap is also how a
+   * lock the browser took back while the page stayed on screen returns.
+   * WAKE_RETRY_MS apart at most, so a browser that keeps saying no isn't
+   * asked on every paddle stroke.
+   */
+  wakeOnTap() {
+    if (!this.wantAwake || this.wakeLockPending || document.hidden) return;
+    if (this.wakeLock && !this.wakeLock.released) return;
+    if (performance.now() - this.wakeAskedAt < WAKE_RETRY_MS) return;
+    this.keepAwake(true);
+  }
+
+  /**
    * Keep the screen on for as long as a connection is up or being made —
    * handshake, lobby, match, results. A phone that dims and locks pauses the
    * page, and the other phone soon gives up on it. Browsers drop the lock
@@ -1071,6 +1098,7 @@ class App {
     // Only a visible page may hold one.
     if (this.wakeLock || this.wakeLockPending || document.hidden) return;
     this.wakeLockPending = true;
+    this.wakeAskedAt = performance.now();
     try {
       const lock = await navigator.wakeLock.request('screen');
       lock.addEventListener('release', () => {
@@ -1087,8 +1115,10 @@ class App {
         lock.release().catch(() => { /* already gone */ });
       }
     } catch (err) {
-      this.wakeLockNote = `refused (${err.name})`;
-      log(`wake lock refused: ${err.name}`);
+      // Once per streak: a browser that keeps saying no is asked on taps.
+      const note = `refused (${err.name})`;
+      if (this.wakeLockNote !== note) log(`wake lock refused: ${err.name}`);
+      this.wakeLockNote = note;
     } finally {
       this.wakeLockPending = false;
     }
