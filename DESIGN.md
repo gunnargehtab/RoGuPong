@@ -776,12 +776,29 @@ handshake on the same sides, under a **Reconnecting** banner that says what
 happened (with the Link Lost facts folded under it). The host makes a fresh
 invite at once, and the guest is ready to scan or paste it. The stage, the
 rules and both picks are as they were, so picking up takes one scan on each
-phone rather than the trip through the menus. A match in progress is lost,
-though: it is never resumed. A friend who left on purpose (`bye`), or a match
-called off (§9), lands on Link Lost as before, with a **Reconnect** button.
-Reconnecting renegotiates from scratch rather than restarting ICE over the
-old connection, which would need the connection to be partly up. That is the
-rare case once the grace periods of §9 ride out the blips.
+phone rather than the trip through the menus. A friend who left on purpose
+(`bye`), or a match called off (§9), lands on Link Lost instead, with a
+**Reconnect** button. Reconnecting renegotiates from scratch rather than
+restarting ICE over the old connection, which would need the connection to
+be partly up. That is the rare case once the grace periods of §9 ride out the
+blips.
+
+A match under way is kept through the drop, on both phones, frozen where it
+stopped. That covers a link that failed or went quiet and a match called off,
+which then reads MATCH ON HOLD, with Reconnect first. Once the phones are
+linked again, each one's `hello` names the match it kept (`keep`, the match
+id). If the guest's names the host's, the host sends `resume`, and the match
+comes back on both phones with the 3 s countdown that ends a pause (§9). Only
+the id has to travel. The host still holds the whole simulation, ball, crates,
+meters and its seeded random numbers included, and the guest's copy goes on
+taking the host's snapshots, whose tick never went back. A phone that no
+longer has the match names none, and both let it go and meet in the lobby, as
+before: its page reloaded (iOS discards one left in the background for long),
+or its player took Leave, Cancel or Back to title, which let a kept match go.
+A friend's `bye` ends a match for good. Keeping needs protocol 6 on both
+phones. Before it, a match in progress was lost to every drop: in the field
+tests for issue #31 that was most of them, since a phone left mid-match
+usually takes the link down before its 30 s are up (§9).
 
 ### Online
 
@@ -1241,10 +1258,10 @@ but takes nothing back out of the league.
 | The link blips (WiFi power save, a router hiccup) | WebRTC calls it `disconnected`; the game waits at least 10 s for it to recover, with a toast, before calling it lost |
 | The other phone goes silent | The heartbeat gives up after 8 s with nothing heard in a match, 30 s anywhere else, and shows the Link Lost screen |
 | This phone leaves the screen | No verdict on the link while it's hidden, nor for a couple of heartbeats after it comes back — or after any heartbeat that fires late |
-| A phone leaves the screen mid-match | The match holds on both phones, and the waiting one shows a pause screen with emotes and quick-chat. It resumes with a 3 s countdown, or is called off after 30 s |
+| A phone leaves the screen mid-match | The match holds on both phones, and the waiting one shows a pause screen with emotes and quick-chat. It resumes with a 3 s countdown, or is called off after 30 s and kept on both phones for a Reconnect |
 | A friend closes the tab or reloads | Their page says goodbye on the way out, so the other phone knows at once |
 | Chrome hands the guest the host's channels a moment before they can send, and drops what is sent in that moment | The guest's link opens only once the host has been heard (its hello), or after a second, so the guest's own hello always arrives |
-| A link drops unasked | Both phones go straight back into the handshake on the same sides, lobby state kept (§6) |
+| A link drops unasked | Both phones go straight back into the handshake on the same sides, lobby state kept, and a match under way picks up where it stopped once they are linked again (§6) |
 | Any drop | Link Lost (or the Reconnecting banner) says why, when, how long the line had been quiet and whether either phone had left the screen (see below) |
 | A match history too long for one message | Streamed after `hello` in paced chunks; a drop mid-stream keeps what arrived |
 | A league code too long for a chat message | It carries the newest matches that fit, and says so |
@@ -1295,7 +1312,8 @@ the reliable channel), and a match holds while either phone is gone (§5).
 The phone still on screen puts up a pause screen: who left, the seconds left
 to wait, and the emotes and quick-chat lines, whose latest one waits for the
 away phone to come back before it pops. A match waits 30 s for a phone that
-left, then calls it off, and both phones keep that clock. The waiting phone
+left, then calls it off, and both phones keep that clock. Called off, it is
+still kept on both phones, to pick up after a Reconnect (§6). The waiting phone
 ends it on time and says so in its `bye`. The phone that was away, coming
 back too late, ends it too, even if that word hasn't reached it yet. It
 counts its time away by the wall clock as well as `performance.now()`, and
@@ -1304,8 +1322,15 @@ and iOS alike. One Android phone locked for seven and a half minutes logged
 11.6 s. Counting that way, a phone locked for a minute mid-match came back
 sure it had hardly been gone, played on against a paddle that no longer
 moved, and dropped into Reconnecting while its friend read CALLED OFF. A match
-called off this way lands on the Link Lost screen under its own title, naming
-who was away. While the friend is away the heartbeat's patience stretches to
+called off this way lands on the Link Lost screen under its own title, MATCH
+ON HOLD, naming who was away. The link seldom lasts that long, though. A phone
+off screen goes quiet (iOS parks the page, WebRTC included), and both browsers
+then call the link `disconnected` within about 10 s and `failed` about 10 s
+later. A failed link never comes back, even once the traffic does. In a
+headless test, 25 s of silence failed the link and 12 s recovered. On real
+phones, in issue #31's tests, an Android phone left mid-match took the link
+down 20–22 s later. That is why a match is kept through any drop, not only a
+call-off (§6). While the friend is away the heartbeat's patience stretches to
 35 s, so the pause's own verdict, which says what actually happened, always
 comes first. The link stalling meanwhile raises no hiccup toast either, on
 either phone: iOS parks the away phone's end of the link along with its page. The pause needs

@@ -115,18 +115,20 @@ moment it lands in the box.
 
 > **If you have to step away** mid-match — a notification, another app — the
 > match pauses on both phones and picks up with a countdown when you're back.
-> After 30 seconds away it is called off. Outside a match, the other phone
-> waits 30 seconds for yours before giving up. Both phones need an up-to-date
-> game for this; against an older one, 8 seconds of silence in a match still
-> ends it.
+> After 30 seconds away it stops, but both phones keep it: tap **Reconnect**
+> on both, connect again, and it picks up where it stopped. Outside a match,
+> the other phone waits 30 seconds for yours before giving up. Both phones
+> need an up-to-date game for this; against an older one, 8 seconds of
+> silence in a match still ends it.
 
 > **If the phones can't connect**, the game says so after a while — with
 > what to try and a **Try again** — rather than showing "Connecting…" forever.
 
 > **If the link drops**, both phones go straight back to connecting, on the
 > same sides, with the stage, the rules and both picks kept: one more
-> handshake and you're back in the lobby. The screen says what happened, and
-> whether either phone had left the screen. If your friend left on purpose,
+> handshake and you're back — in the match, where it stopped, if one was
+> under way, or else in the lobby. The screen says what happened, and whether
+> either phone had left the screen. If your friend left on purpose,
 > Link Lost offers **Reconnect** instead. **Copy diagnostics** (on those
 > screens, and at the foot of the title screen) copies the details of the
 > phone, which phone your friend had, and what just happened, ready to paste

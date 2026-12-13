@@ -53,7 +53,9 @@ const HISTORY_CHUNK = 40;
 //   4  a match pauses while a phone is off its screen; the hold rides the
 //      snapshot
 //   5  a stage can be played by night; the host's choice rides setup and start
-const PROTOCOL = 5;
+//   6  a match a drop interrupts is kept on both phones and picks up once they
+//      are linked again ('keep' in hello, 'resume')
+const PROTOCOL = 6;
 // GU's midline wall waits for both phones to speak this: an older guest would
 // see the ball bounce off nothing, to the sound and spray of a snowdrift.
 const MIDLINE_SINCE = 3;
@@ -64,6 +66,10 @@ const PAUSE_SINCE = 4;
 // speak this: an older guest would draw the day stage while the host's showed
 // night.
 const NIGHT_SINCE = 5;
+// A match a dropped link interrupted is kept, to pick up once the phones are
+// linked again — when both speak this: an older phone forgets its match on a
+// drop, so there would be nothing to pick up.
+const RESUME_SINCE = 6;
 // How long the other phone may go unheard before the link is given up on. In
 // play, a silent opponent is a point being lost; anywhere else nothing is, and
 // a friend who is sharing their reply from a chat app needs the time.
@@ -220,6 +226,9 @@ const AWAY_HINT = 'Switching apps or letting the screen lock pauses the game, an
 const CALLED_OFF_HINT = 'A match waits 30 seconds for a phone that leaves the screen — for a '
   + 'notification, another app or a locked screen — then calls it off. Keep RoGuPong on screen '
   + 'on both phones while you play.';
+const KEPT_HINT = 'Both phones keep the match: tap Reconnect on both, make the link again, and it '
+  + 'picks up where it stopped. A match waits 30 seconds for a phone that leaves the screen — for '
+  + 'a notification, another app or a locked screen — so keep RoGuPong on screen while you play.';
 
 const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
 
@@ -291,6 +300,11 @@ class App {
     this.hs = null;               // the handshake under way: { stage, at, slow }
     this.handshakeSeq = 0;        // bumped whenever a handshake is abandoned mid-flight
     this.rejoin = null;           // back in the handshake after a drop: { name, drop }
+    // A match a drop interrupted, held until the phones are linked again
+    // (keepMatch), and once they are, until the other phone says it holds
+    // the same one (resumeWait).
+    this.kept = null;
+    this.resumeWait = null;
     this.laggy = false;           // the lobby's laggy-connection note is up
     this.scanner = null;
     this.match = null;
@@ -928,6 +942,14 @@ class App {
     // history, so each works out both players' marks; nothing travels.
     const names = this.names();
     this.masters = this.match.chars.map((c, i) => lb.mastery(names[i], c.id).stars >= lb.MASTERY_STEPS.length);
+    // A new match supersedes one kept from a drop.
+    this.kept = null;
+    this.resumeWait = null;
+    this.enterMatch();
+  }
+
+  /** Onto the court with this.match, fresh or picked back up after a drop. */
+  enterMatch() {
     this.finishing = false;
     this.pendingResult = null;
     this.simAccum = 0;
@@ -1144,7 +1166,8 @@ class App {
     const m = this.match;
     if (!this.canPause()) return;
     const was = m.paused;
-    m.hold(this.hiddenAt != null || this.theirHiddenAt != null);
+    // A match picked up after a drop stays held until both phones know it is.
+    m.hold(this.hiddenAt != null || this.theirHiddenAt != null || !!this.resumeWait);
     if (m.paused !== was) log(m.paused ? 'match paused' : 'match resuming');
     const waiting = this.theirHiddenAt != null;
     if (waiting && this.screens.current !== 'paused') {
@@ -1175,6 +1198,84 @@ class App {
     log(`match called off: ${p === this.view ? 'this phone' : 'the other phone'} away too long`);
     this.peer?.send({ t: 'bye', why: 'away', p });
     this.onDrop(p === this.view ? 'away-self' : 'away');
+  }
+
+  /**
+   * Whether a drop for `reason` leaves a match worth keeping: one under way,
+   * between two builds that keep theirs, and not ended by the friend leaving.
+   * A link that failed or went quiet, or a match called off for a phone that
+   * stayed away, is kept on both phones, frozen, to pick up once they are
+   * linked again.
+   */
+  canKeep(reason) {
+    return reason !== 'bye' && this.canPause() && this.sharedProtocol() >= RESUME_SINCE;
+  }
+
+  keepMatch() {
+    const m = this.match;
+    m.hold(true);
+    this.kept = {
+      match: m, mid: this.matchId, stage: this.stage, target: this.target, party: this.party,
+      balance: this.balance, masters: this.masters,
+    };
+    log(`match kept at ${m.scores.join('-')}, to pick up once linked again`);
+  }
+
+  /**
+   * Linked again with a match kept: back onto its court, held, until the
+   * other phone's hello says whether it kept the same one (settleResume).
+   * Each phone's hello names the match it kept; the host has the say.
+   */
+  restoreMatch() {
+    const k = this.kept;
+    this.kept = null;
+    this.resumeWait = { mid: k.mid };
+    this.stage = k.stage;
+    this.target = k.target;
+    this.party = k.party;
+    this.matchId = k.mid;
+    this.balance = k.balance;
+    this.masters = k.masters;
+    this.match = k.match;
+    this.enterMatch();
+  }
+
+  /** The other phone's hello named the match it kept (`keep`), or none. */
+  settleResume(keep) {
+    const { mid } = this.resumeWait;
+    if (keep !== mid || this.sharedProtocol() < RESUME_SINCE) {
+      this.abandonResume();
+    } else if (this.peer.isHost) {
+      this.peer.send({ t: 'resume', mid });
+      this.confirmResume();
+    }
+    // A guest holding the same match waits for the host's 'resume'.
+  }
+
+  confirmResume() {
+    this.resumeWait = null;
+    log('match picked up again');
+    this.screens.toast('Match back on — picking up where it stopped', 'good');
+    this.matchAt = performance.now();
+    this.updateHold();
+  }
+
+  /** Left the way back to a kept match — the handshake, Reconnecting, Link Lost: it goes. */
+  forgetKept() {
+    if (!this.kept) return;
+    this.kept = null;
+    log('kept match let go: left');
+  }
+
+  /** The other phone kept no match, or another one: the lobby, as after any reconnect. */
+  abandonResume() {
+    this.resumeWait = null;
+    this.match = null;
+    log('kept match let go: the other phone doesn\'t have it');
+    this.screens.toast(`${this.theirName || 'Your friend'}'s phone no longer has the match`, 'warn');
+    this.fx.clear();
+    audio.playMusic('menu');
+    this.openLobby();
   }
 
   /**
@@ -1242,6 +1343,8 @@ class App {
         // This phone in a line, so the friend's diagnostics can say what was
         // on the other end. Builds from before it ignore it.
         dev: device(),
+        // The match a drop interrupted, to pick up if the friend kept it too.
+        keep: this.kept?.mid,
       });
       if (peer.isHost) peer.send(this.setupMsg());
       // The rest of the history, matches between other friends included, so
@@ -1255,7 +1358,8 @@ class App {
       peer.sendPaced(chunks);
       // Opened behind a chat app, while the reply was still being shared.
       if (document.hidden) peer.send({ t: 'away', v: true });
-      this.openLobby();
+      if (this.kept) this.restoreMatch();
+      else this.openLobby();
     });
     peer.on('msg', (msg) => this.onMessage(msg));
     peer.on('state', (msg) => this.onState(msg));
@@ -1427,6 +1531,7 @@ class App {
           this.setStage(this.stage.id);
           if (this.stage !== was) this.peer.send(this.setupMsg());
         }
+        if (this.resumeWait) this.settleResume(msg.keep);
         this.refreshLobby();
         break;
       }
@@ -1456,6 +1561,10 @@ class App {
         break;
       case 'start':
         if (!this.peer.isHost) this.startMatch(msg);
+        break;
+      case 'resume':
+        // The host holds the match this guest kept: on with it.
+        if (!this.peer.isHost && this.resumeWait && msg.mid === this.resumeWait.mid) this.confirmResume();
         break;
       case 'sp':
         if (this.peer.isHost && this.match) this.match.setInput(1, { x: this.guestInput.x, special: true });
@@ -1518,7 +1627,7 @@ class App {
       this.lastSnapAt = this.menuTime;
       // Paused with both phones on screen: the host has yet to hear that this
       // one is back. Keep counting in rather than flicker back to a pause.
-      if (m.paused && this.hiddenAt == null && this.canPause()) m.hold(false);
+      if (m.paused && this.hiddenAt == null && !this.resumeWait && this.canPause()) m.hold(false);
     }
   }
 
@@ -1542,7 +1651,9 @@ class App {
     audio.stopMusic();
     audio.playMusic('menu');
     this.keepAwake(false);
+    if (drop.kept) this.keepMatch();
     this.match = null;
+    this.resumeWait = null;
     this.hs = null;
     this.handshakeSeq++;
     if (this.peer) { this.peer.close(); this.peer = null; }
@@ -1567,6 +1678,10 @@ class App {
     const quiet = opened ? now - p.lastSeen : 0;
     const limit = AWAY_LIMIT / 1000;
     const calledOff = reason === 'away' || reason === 'away-self';
+    // Kept to pick up once linked again: the score, this phone's first.
+    const kept = this.canKeep(reason)
+      ? [this.match.scores[this.view], this.match.scores[1 - this.view]] : null;
+    const stopped = kept ? 'the match stopped' : 'the match was called off';
 
     // What happened, naming the friend — or, for the diagnostics report that
     // gets pasted into public issues, not.
@@ -1589,8 +1704,8 @@ class App {
       const Who = name || 'Your friend';
       return {
         bye: `${Who} left.`,
-        away: `${Who} left the game for over ${limit} seconds, so the match was called off.`,
-        'away-self': `You left the game for over ${limit} seconds, so the match was called off.`,
+        away: `${Who} left the game for over ${limit} seconds, so ${stopped}.`,
+        'away-self': `You left the game for over ${limit} seconds, so ${stopped}.`,
         timeout: `Nothing came through from ${who}'s phone for ${Math.round(quiet / 1000)} seconds.`,
         disconnected: `The link to ${who}'s phone went down and didn't come back.`,
         failed: `The link to ${who}'s phone failed.`,
@@ -1612,18 +1727,19 @@ class App {
       if (reach) facts.push(['Got through', REACH_TEXT[reach]]);
     }
     facts.push(['Playing', this.online ? 'Online' : 'On the same WiFi']);
+    if (kept) facts.push(['Match', `kept at ${kept.join('–')} (yours first)`]);
 
     const leftScreen = this.hiddenAt != null || this.theirHiddenAt != null
       || (this.lastAway && now - this.lastAway.back < 30000)
       || (this.theirLastAway && now - this.theirLastAway.back < 30000);
     const netHint = this.online ? (opened ? ONLINE_HINT : ONLINE_CONNECT_HINT)
       : opened ? WIFI_HINT : this.wifiConnectHint(p);
-    const hint = reason === 'bye' ? null : calledOff ? CALLED_OFF_HINT
+    const hint = reason === 'bye' ? null : calledOff ? (kept ? KEPT_HINT : CALLED_OFF_HINT)
       : opened && leftScreen ? AWAY_HINT : netHint;
 
     return {
-      reason, step, text, plain: say(null), facts, hint, wall: Date.now(),
-      title: calledOff ? 'CALLED OFF' : opened ? 'LINK LOST' : 'COULDN\'T CONNECT',
+      reason, step, text, plain: say(null), facts, hint, wall: Date.now(), kept,
+      title: calledOff ? (kept ? 'MATCH ON HOLD' : 'CALLED OFF') : opened ? 'LINK LOST' : 'COULDN\'T CONNECT',
       next: opened ? 'rejoin' : 'retry',
       auto: opened && reason !== 'bye' && !calledOff,
       link: p ? this.linkSummary(p, now) : 'none',
@@ -1742,7 +1858,9 @@ class App {
       `storage: ${this.storageNote} · ${lb.allMatches().length} matches kept`,
       `cloud: ${cloud.describeCloud()}`,
       `page: ${document.hidden ? 'hidden' : 'visible'} · ${navigator.onLine ? 'online' : 'offline'} · `
-        + `on ${this.mode === 'match' ? (this.match?.holding ? 'a paused match' : 'a match') : this.screens.current || '?'}`
+        + `on ${this.mode === 'match' ? (this.resumeWait ? 'a kept match, checking the friend has it'
+          : this.match?.holding ? 'a paused match' : 'a match') : this.screens.current || '?'}`
+        + `${this.kept ? ` · a match kept at ${this.kept.match.scores.join('-')}` : ''}`
         + `${zoom > 1.01 ? ` · zoomed in to ${zoom.toFixed(1)}x` : ''}`,
       `link: ${this.peer ? this.linkSummary(this.peer) : 'none'}`,
       `friend: ${this.theirProtocol == null ? 'none yet' : this.theirDevice || 'a build too old to say'}`,
@@ -2246,6 +2364,7 @@ class App {
       case 'title':
         this.leave(false);
         this.rejoin = null;
+        this.forgetKept();
         this.go('title');
         break;
       case 'howto': this.go('howto'); break;
@@ -2356,6 +2475,7 @@ class App {
         this.stopScanner();
         this.leave(true);
         this.rejoin = null;
+        this.forgetKept();
         this.go('connect', { online: this.online });
         break;
       // Couldn't connect's Try again, or a slow handshake's fresh start: the
@@ -2439,6 +2559,7 @@ class App {
       case 'leave':
         this.leave(true);
         this.rejoin = null;
+        this.forgetKept();
         this.go('title');
         break;
       default:
@@ -2475,6 +2596,7 @@ class App {
       this.peer = null;
     }
     this.match = null;
+    this.resumeWait = null;
     this.finishing = false;
     this.keepAwake(false);
     audio.setDucked(false);

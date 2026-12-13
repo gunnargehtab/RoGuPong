@@ -1049,19 +1049,22 @@ export class Screens {
   }
 
   /**
-   * Back in the handshake after a drop: what happened, and that the lobby
-   * waits as it was. The whole story — the Link Lost screen's facts and the
-   * diagnostics button — folds away under it.
+   * Back in the handshake after a drop: what happened, and that the match —
+   * or, between matches, the lobby — waits as it was. The whole story — the
+   * Link Lost screen's facts and the diagnostics button — folds away under it.
    */
   rejoinPanel({ name, drop }) {
     const panel = document.createElement('div');
     panel.className = 'panel tight notice';
     const facts = drop?.facts || [];
+    const kept = drop?.kept;
+    const withThem = name ? ` with ${esc(name)}` : '';
     panel.innerHTML = `
       <h3 class="warn">Link dropped</h3>
-      <p style="margin-top:4px">${esc(drop?.text || 'The connection dropped.')} Connect again to pick up
-        where you left off${name ? ` with ${esc(name)}` : ''} &mdash; your picks, the stage and the rules
-        are kept.</p>
+      <p style="margin-top:4px">${esc(drop?.text || 'The connection dropped.')} ${kept
+        ? `Connect again and the match picks up where it stopped: you ${kept[0]}, ${esc(name || 'your friend')} ${kept[1]}.`
+        : `Connect again to pick up where you left off${withThem} &mdash; your picks, the stage and the
+          rules are kept.`}</p>
       <details style="margin-top:6px">
         <summary><small>What happened</small></summary>
         ${facts.length ? `<table style="margin-top:6px"><tbody>${facts.map(([k, v]) => `
@@ -1722,10 +1725,11 @@ export class Screens {
    * Copy diagnostics button carries the rest to a bug report. A match called
    * off because a phone stayed away too long comes here too, under its own
    * title, and so does a handshake that never connected (Couldn't connect),
-   * with a Try again. `next` picks the way on: 'retry' or 'rejoin'.
+   * with a Try again. `next` picks the way on: 'retry' or 'rejoin'. A match
+   * kept to pick up (`kept`, the score) makes Reconnect the first way on.
    */
   screenLost(data) {
-    const { title = 'LINK LOST', text, facts = [], hint, next } = data;
+    const { title = 'LINK LOST', text, facts = [], hint, next, kept } = data;
     const wrap = document.createElement('div');
     wrap.className = 'screen';
     wrap.appendChild(pixelLabel(title, { scale: 3, color: '#ff4d3d' }));
@@ -1744,7 +1748,9 @@ export class Screens {
     actions.innerHTML = `
       ${next === 'retry' ? `
         <button class="btn" data-action="retry">Try again</button>
-        <button class="btn secondary" data-action="cancel">Back</button>` : `
+        <button class="btn secondary" data-action="cancel">Back</button>` : kept ? `
+        <button class="btn" data-action="rejoin">Reconnect</button>
+        <button class="btn secondary" data-action="title">Back to title</button>` : `
         <button class="btn" data-action="title">Back to title</button>
         ${next === 'rejoin' ? '<button class="btn secondary" data-action="rejoin">Reconnect</button>' : ''}`}
       <button class="btn secondary" data-action="copy-diag">Copy diagnostics</button>`;
